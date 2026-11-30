@@ -378,3 +378,106 @@ class TestHybridPipelineEnsemble:
 
         persisted = pipeline.repository.query_alerts(only_anomalies=False, limit=100)
         assert len(persisted) == 26
+
+    def test_sliding_time_window_for_brute_force_and_unauthorized_burst(self):
+        """Valida janela temporal deslizante de 5 minutos vs eventos espaçados fora da janela."""
+        noop_z = lambda evs: [{"zscore_anomaly": False, "zscore_value": 0.0} for _ in evs]
+        noop_if = lambda evs: [{"is_iforest_anomaly": False, "iforest_score": 0.1} for _ in evs]
+        pipeline = HybridSecOpsPipeline(
+            db_path=":memory:",
+            zscore_runner=noop_z,
+            iforest_runner=noop_if,
+            context_window_minutes=5,
+        )
+
+        # 1. 5 falhas de ConsoleLogin espaçadas 10 min cada -> NÃO deve disparar força bruta
+        spaced_logins = [
+            {
+                "event_id": f"spaced-login-{i}",
+                "timestamp": f"2026-11-24T1{i}:00:00Z" if i < 6 else "2026-11-24T16:00:00Z",
+                "event_source": "signin.amazonaws.com",
+                "event_name": "ConsoleLogin",
+                "user_identity": {"arn": "arn:aws:iam::123:user/alice"},
+                "source_ip": "192.168.1.50",
+                "aws_region": "us-east-1",
+                "status": "Failure",
+                "response_elements": {"ConsoleLogin": "Failure"},
+                "request_count": 1,
+                "bytes_transferred": 200,
+            }
+            for i in range(5)
+        ]
+        spaced_res = pipeline.run_events(spaced_logins, persist=False)
+        assert all(
+            not any(v.rule_code == "RULE_BRUTE_FORCE_CONSOLE" for v in r.rule_violations)
+            for r in spaced_res
+        )
+
+        # 2. 5 falhas de ConsoleLogin dentro de 1 minuto -> deve disparar na 5ª falha
+        burst_logins = [
+            {
+                "event_id": f"burst-login-{i}",
+                "timestamp": f"2026-11-24T12:00:0{i}Z",
+                "event_source": "signin.amazonaws.com",
+                "event_name": "ConsoleLogin",
+                "user_identity": {"arn": "arn:aws:iam::123:user/alice"},
+                "source_ip": "185.15.59.22",
+                "aws_region": "us-east-1",
+                "status": "Failure",
+                "response_elements": {"ConsoleLogin": "Failure"},
+                "request_count": 1,
+                "bytes_transferred": 200,
+            }
+            for i in range(5)
+        ]
+        burst_res = pipeline.run_events(burst_logins, persist=False)
+        assert not any(
+            v.rule_code == "RULE_BRUTE_FORCE_CONSOLE" for v in burst_res[0].rule_violations
+        )
+        assert any(
+            v.rule_code == "RULE_BRUTE_FORCE_CONSOLE" for v in burst_res[4].rule_violations
+        )
+
+        # 3. 10 AccessDenied espaçados (20 min cada) vs rajada dentro de 1 min
+        spaced_denied = [
+            {
+                "event_id": f"spaced-denied-{i}",
+                "timestamp": f"2026-11-24T{10 + i:02d}:00:00Z",
+                "event_source": "secretsmanager.amazonaws.com",
+                "event_name": "GetSecretValue",
+                "user_identity": {"arn": "arn:aws:iam::123:user/bob"},
+                "source_ip": "10.0.0.15",
+                "aws_region": "us-east-1",
+                "status": "Failure",
+                "error_code": "AccessDenied",
+                "request_count": 1,
+                "bytes_transferred": 200,
+            }
+            for i in range(10)
+        ]
+        spaced_denied_res = pipeline.run_events(spaced_denied, persist=False)
+        assert all(
+            not any(v.rule_code == "RULE_UNAUTHORIZED_API_BURST" for v in r.rule_violations)
+            for r in spaced_denied_res
+        )
+
+        burst_denied = [
+            {
+                "event_id": f"burst-denied-{i}",
+                "timestamp": f"2026-11-24T12:05:{i:02d}Z",
+                "event_source": "secretsmanager.amazonaws.com",
+                "event_name": "GetSecretValue",
+                "user_identity": {"arn": "arn:aws:iam::123:user/bob"},
+                "source_ip": "185.15.59.22",
+                "aws_region": "us-east-1",
+                "status": "Failure",
+                "error_code": "AccessDenied",
+                "request_count": 1,
+                "bytes_transferred": 200,
+            }
+            for i in range(10)
+        ]
+        burst_denied_res = pipeline.run_events(burst_denied, persist=False)
+        assert any(
+            v.rule_code == "RULE_UNAUTHORIZED_API_BURST" for v in burst_denied_res[9].rule_violations
+        )

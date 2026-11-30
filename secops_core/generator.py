@@ -44,15 +44,21 @@ def generate_logs(num_records=1000, seed=42, anomaly_rate=0.05, output_file='dat
     logs = []
     
     for _ in range(num_records):
-        current_time += timedelta(seconds=random.randint(1, 60))
+        current_time += timedelta(seconds=random.randint(45, 240))
         
         # Decide se vai injetar anomalia neste momento
         is_anomaly = random.random() < anomaly_rate
         
         if not is_anomaly:
-            # Horário comercial para tráfego normal (8h as 18h)
-            if current_time.hour < 8 or current_time.hour > 18:
-                current_time = current_time.replace(hour=random.randint(8, 17))
+            # Horário comercial para tráfego normal (8h às 18h)
+            if current_time.hour >= 18:
+                current_time = (current_time + timedelta(days=1)).replace(
+                    hour=8, minute=random.randint(0, 15), second=random.randint(0, 59)
+                )
+            elif current_time.hour < 8:
+                current_time = current_time.replace(
+                    hour=8, minute=random.randint(0, 15), second=random.randint(0, 59)
+                )
             
             event = generate_base_event(current_time)
             # Falha ocasional no login
@@ -61,7 +67,7 @@ def generate_logs(num_records=1000, seed=42, anomaly_rate=0.05, output_file='dat
                 event['error_code'] = 'AccessDenied'
             logs.append(event)
         else:
-            scenario = random.randint(1, 5)
+            scenario = random.randint(1, 8)
             
             if scenario == 1: # 1. Brute Force (Rajada de falhas de login do mesmo IP)
                 user = random.choice(USERS)
@@ -69,19 +75,37 @@ def generate_logs(num_records=1000, seed=42, anomaly_rate=0.05, output_file='dat
                 for _ in range(5):
                     current_time += timedelta(seconds=1)
                     ev = generate_base_event(current_time, True)
-                    ev.update({"event_name": "ConsoleLogin", "event_source": "signin.amazonaws.com", 
-                               "status": "Failure", "error_code": "AccessDenied", "source_ip": ip})
+                    ev.update({
+                        "event_name": "ConsoleLogin",
+                        "event_source": "signin.amazonaws.com",
+                        "status": "Failure",
+                        "error_code": "AccessDenied",
+                        "source_ip": ip,
+                        "response_elements": {"ConsoleLogin": "Failure"},
+                    })
                     ev["user_identity"]["arn"] = f"arn:aws:iam::123456789012:user/{user}"
                     logs.append(ev)
             
             elif scenario == 2: # 2. Privilege Escalation (Alteração de permissões IAM)
                 ev = generate_base_event(current_time, True)
-                ev.update({"event_name": "PutUserPolicy", "event_source": "iam.amazonaws.com"})
+                target_user = random.choice(USERS)
+                ev.update({
+                    "event_name": "PutUserPolicy",
+                    "event_source": "iam.amazonaws.com",
+                    "request_parameters": {
+                        "userName": target_user,
+                        "policyName": "InlinePrivilegeEscalationPolicy",
+                    },
+                })
                 logs.append(ev)
                 
             elif scenario == 3: # 3. Evasion (Tentativa de apagar rastros)
                 ev = generate_base_event(current_time, True)
-                ev.update({"event_name": "DeleteTrail", "event_source": "cloudtrail.amazonaws.com"})
+                ev.update({
+                    "event_name": "DeleteTrail",
+                    "event_source": "cloudtrail.amazonaws.com",
+                    "request_parameters": {"name": "corp-security-trail"},
+                })
                 logs.append(ev)
                 
             elif scenario == 4: # 4. Off-hours Access (Atividade na madrugada)
@@ -96,6 +120,74 @@ def generate_logs(num_records=1000, seed=42, anomaly_rate=0.05, output_file='dat
                            "bytes_transferred": random.randint(500000, 9999999), # Mega/Giga de transferência
                            "request_count": random.randint(500, 2000)})
                 logs.append(ev)
+
+            elif scenario == 6: # 6. Root Account Activity (Uso direto da conta Root)
+                ev = generate_base_event(current_time, True)
+                root_source, root_event = random.choice([
+                    ("signin.amazonaws.com", "ConsoleLogin"),
+                    ("ec2.amazonaws.com", "RunInstances"),
+                    ("iam.amazonaws.com", "CreateAccessKey"),
+                ])
+                ev.update({
+                    "event_name": root_event,
+                    "event_source": root_source,
+                    "user_identity": {"type": "Root", "arn": "arn:aws:iam::123456789012:root"},
+                })
+                logs.append(ev)
+
+            elif scenario == 7: # 7. Sensitive S3 Public Access (Exposição pública de bucket S3)
+                ev = generate_base_event(current_time, True)
+                bucket_name = random.choice(["dados-clientes-prod", "financeiro-backup", "datalake-corporativo"])
+                if random.random() < 0.5:
+                    ev.update({
+                        "event_name": "PutBucketPolicy",
+                        "event_source": "s3.amazonaws.com",
+                        "request_parameters": {
+                            "bucketName": bucket_name,
+                            "bucketPolicy": {
+                                "Version": "2012-10-17",
+                                "Statement": [
+                                    {
+                                        "Effect": "Allow",
+                                        "Principal": "*",
+                                        "Action": "s3:GetObject",
+                                        "Resource": f"arn:aws:s3:::{bucket_name}/*",
+                                    }
+                                ],
+                            },
+                        },
+                    })
+                else:
+                    ev.update({
+                        "event_name": "PutBucketPublicAccessBlock",
+                        "event_source": "s3.amazonaws.com",
+                        "request_parameters": {
+                            "bucketName": bucket_name,
+                            "PublicAccessBlockConfiguration": {
+                                "BlockPublicAcls": False,
+                                "IgnorePublicAcls": False,
+                                "BlockPublicPolicy": False,
+                                "RestrictPublicBuckets": False,
+                            },
+                        },
+                    })
+                logs.append(ev)
+
+            elif scenario == 8: # 8. Unauthorized API Burst (Rajada de AccessDenied para enumeração)
+                user = random.choice(USERS)
+                ip = random.choice(ANOMALOUS_IPS)
+                for _ in range(10):
+                    current_time += timedelta(seconds=1)
+                    ev = generate_base_event(current_time, True)
+                    ev.update({
+                        "event_name": "GetSecretValue",
+                        "event_source": "secretsmanager.amazonaws.com",
+                        "status": "Failure",
+                        "error_code": "AccessDenied",
+                        "source_ip": ip,
+                    })
+                    ev["user_identity"]["arn"] = f"arn:aws:iam::123456789012:user/{user}"
+                    logs.append(ev)
                 
     # Ordenar pelo tempo e cortar para o tamanho exato solicitado
     logs = sorted(logs, key=lambda x: x["timestamp"])[:num_records]

@@ -74,6 +74,12 @@ class SecOpsRepository:
             if "ai_explanation" not in columns:
                 conn.execute("ALTER TABLE security_alerts ADD COLUMN ai_explanation TEXT;")
 
+    def clear_alerts(self) -> int:
+        """Remove todos os registros da tabela security_alerts e retorna a quantidade removida."""
+        with self._get_connection() as conn:
+            cursor = conn.execute("DELETE FROM security_alerts;")
+            return cursor.rowcount
+
     def bulk_insert(self, records: List[Dict[str, Any]]) -> int:
         """
         Insere múltiplos eventos processados em uma única transação em < 100ms.

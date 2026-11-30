@@ -317,35 +317,74 @@ class TestSecOpsPipelineAndExplainEndpoints:
 
         assert api_client.post("/anomalies/nonexistent-event-id/explain").status_code == 404
 
+    def test_pipeline_run_regenerate_logs_resets_sqlite_by_default(
+        self,
+        api_client: TestClient,
+        repo: SecOpsRepository,
+    ):
+        resp1 = api_client.post(
+            "/pipeline/run",
+            json={"regenerate_logs": True, "num_logs": 30, "generate_explanations": False},
+        )
+        assert resp1.status_code == 200
+        assert repo.get_stats()["total_logs"] == 30
+
+        # Segunda execução com regenerate_logs=True deve limpar registros antigos (reset_db=True por padrão)
+        resp2 = api_client.post(
+            "/pipeline/run",
+            json={"regenerate_logs": True, "num_logs": 20, "generate_explanations": False},
+        )
+        assert resp2.status_code == 200
+        assert repo.get_stats()["total_logs"] == 20
+
     def test_end_to_end_pipeline_logs_explain_and_detail_flow(
         self,
         api_client: TestClient,
         test_db_path: Path,
         test_logs_path: Path,
     ):
-        """Fluxo ponta a ponta: POST /pipeline/run -> GET /logs -> POST /explain -> GET /anomalies/{id}."""
-        # 1. Executa pipeline gerando 50 logs no diretório temporário
+        """Fluxo ponta a ponta: POST /pipeline/run -> GET /stats -> GET /logs -> POST /explain -> GET /anomalies/{id}."""
+        # 1. Executa pipeline gerando 200 logs no diretório temporário
         run_resp = api_client.post(
             "/pipeline/run",
             json={
                 "regenerate_logs": True,
-                "num_logs": 50,
+                "num_logs": 200,
                 "generate_explanations": False,
             },
         )
         assert run_resp.status_code == 200
         run_data = run_resp.json()
-        assert run_data["records_processed"] == 50
+        assert run_data["records_processed"] == 200
         assert run_data["anomalies_detected"] >= 1
         assert test_logs_path.exists()
         assert test_db_path.exists()
 
-        # 2. Lista anomalias via GET /logs
-        logs_resp = api_client.get("/logs?is_anomaly=true&limit=10")
+        # 1.1 Valida métricas agregadas via GET /stats
+        stats_resp = api_client.get("/stats")
+        assert stats_resp.status_code == 200
+        stats_data = stats_resp.json()
+        assert stats_data["total_logs"] == 200
+        assert stats_data["by_severity"]["CRITICAL"] > 0
+        assert stats_data["by_severity"]["HIGH"] > 0
+        assert stats_data["by_severity"]["MEDIUM"] > 0
+        assert stats_data["by_detector"]["statistical"] > 0
+        assert stats_data["by_detector"]["ml"] > 0
+        assert stats_data["by_detector"]["rule"] > 0
+        assert stats_data["by_detector"]["hybrid"] > 0
+
+        # 2. Lista anomalias via GET /logs e valida campos dos detectores
+        logs_resp = api_client.get("/logs?is_anomaly=true&limit=200")
         assert logs_resp.status_code == 200
         logs_data = logs_resp.json()
         assert logs_data["total"] == run_data["anomalies_detected"]
-        target_event_id = logs_data["items"][0]["event_id"]
+        items = logs_data["items"]
+        assert any(item["final_severity"] == "CRITICAL" for item in items)
+        assert any(item["final_severity"] == "HIGH" for item in items)
+        assert any(item["final_severity"] == "MEDIUM" for item in items)
+        assert any(item["iforest_score"] != 0 for item in items)
+        assert any(len(item["cloudtrail_rules_triggered"]) > 0 for item in items)
+        target_event_id = items[0]["event_id"]
 
         # 3. Gera explicação via POST /anomalies/{event_id}/explain (fallback determinístico ativo por padrão)
         explain_resp = api_client.post(f"/anomalies/{target_event_id}/explain")

@@ -101,6 +101,10 @@ class PipelineRunRequest(BaseModel):
         default=False,
         description="Se True, regenera o arquivo logs_simulados.jsonl antes de executar o pipeline",
     )
+    reset_db: bool = Field(
+        default=True,
+        description="Se True e regenerate_logs=True, limpa registros anteriores de security_alerts antes de reprocessar",
+    )
     num_logs: int = Field(
         default=100,
         ge=10,

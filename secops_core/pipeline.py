@@ -1,5 +1,7 @@
 import argparse
 import json
+from collections import defaultdict, deque
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from pydantic import BaseModel, Field
@@ -9,6 +11,7 @@ from secops_core.detectors.cloudtrail_rules import (
     CloudTrailRuleEngine,
     RuleViolation,
     Severity,
+    _parse_user_identity,
 )
 from secops_core.detectors.isolation_forest import IsolationForestDetector
 from secops_core.detectors.zscore_detector import ZScoreDetector
@@ -84,6 +87,7 @@ class HybridSecOpsPipeline:
         repository: Optional[SecOpsRepository] = None,
         zscore_runner: Optional[Callable[[List[Dict[str, Any]]], List[Dict[str, Any]]]] = None,
         iforest_runner: Optional[Callable[[List[Dict[str, Any]]], List[Dict[str, Any]]]] = None,
+        context_window_minutes: int = 5,
     ) -> None:
         self.db_path = db_path
         self.zscore_detector = zscore_detector or ZScoreDetector()
@@ -93,6 +97,7 @@ class HybridSecOpsPipeline:
 
         self._zscore_runner = zscore_runner or self.zscore_detector.detect
         self._iforest_runner = iforest_runner or self.iforest_detector.fit_predict
+        self.context_window_minutes = max(1, int(context_window_minutes))
 
     def _normalize_event(self, raw_event: Dict[str, Any]) -> Dict[str, Any]:
         """Valida via CanonicalLog do LGMS mantendo compatibilidade com eventos brutos."""
@@ -155,37 +160,113 @@ class HybridSecOpsPipeline:
 
         return True, highest_severity, triggered, " ".join(reasons)
 
-    def _build_context_windows(self, events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Calcula janelas de contagem para regras stateful (ConsoleLogin e AccessDenied)."""
-        failed_logins_by_ip: Dict[str, int] = {}
-        denied_by_arn: Dict[str, int] = {}
+    @staticmethod
+    def _parse_event_timestamp(event: Dict[str, Any]) -> Optional[datetime]:
+        """Converte o timestamp do evento (ISO/datetime/epoch) para datetime UTC."""
+        raw_ts = event.get("timestamp") or event.get("eventTime")
+        if isinstance(raw_ts, datetime):
+            return (
+                raw_ts.astimezone(timezone.utc)
+                if raw_ts.tzinfo
+                else raw_ts.replace(tzinfo=timezone.utc)
+            )
+        if isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool):
+            return datetime.fromtimestamp(float(raw_ts), tz=timezone.utc)
+        if isinstance(raw_ts, str):
+            cleaned = raw_ts.strip().replace("Z", "+00:00")
+            try:
+                dt = datetime.fromisoformat(cleaned)
+                return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+            except ValueError:
+                return None
+        return None
 
-        for ev in events:
+    def _build_context_windows(
+        self,
+        events: List[Dict[str, Any]],
+        window_minutes: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        """Calcula janelas temporais deslizantes para regras stateful (ConsoleLogin e AccessDenied)."""
+        minutes = self.context_window_minutes if window_minutes is None else max(1, int(window_minutes))
+        window = timedelta(minutes=minutes)
+
+        contexts: List[Dict[str, Any]] = [
+            {"failed_console_logins_window": 0, "access_denied_count_window": 0}
+            for _ in events
+        ]
+
+        timed_events: List[Tuple[datetime, int]] = []
+        untimed_indices: List[int] = []
+        for idx, ev in enumerate(events):
+            ts = self._parse_event_timestamp(ev)
+            if ts is not None:
+                timed_events.append((ts, idx))
+            else:
+                untimed_indices.append(idx)
+
+        # Processa em ordem cronológica para manter a janela deslizante consistente mesmo se a entrada vier fora de ordem
+        timed_events.sort(key=lambda item: (item[0], item[1]))
+
+        failed_logins_by_ip: Dict[str, deque[datetime]] = defaultdict(deque)
+        denied_by_arn: Dict[str, deque[datetime]] = defaultdict(deque)
+        denied_error_codes = {"AccessDenied", "Client.UnauthorizedOperation", "UnauthorizedOperation"}
+
+        for ts, idx in timed_events:
+            ev = events[idx]
             event_name = ev.get("event_name") or ev.get("eventName")
             status = str(ev.get("status", "")).lower()
             resp = ev.get("response_elements") or ev.get("responseElements") or {}
-            ip = ev.get("source_ip") or ev.get("sourceIPAddress") or "unknown"
-            identity = ev.get("user_identity") or ev.get("userIdentity") or {}
-            arn = identity.get("arn", "unknown") if isinstance(identity, dict) else "unknown"
+            if not isinstance(resp, dict):
+                resp = {}
+            ip = str(ev.get("source_ip") or ev.get("sourceIPAddress") or "unknown")
+            identity = _parse_user_identity(ev.get("user_identity") or ev.get("userIdentity") or {})
+            arn = str(identity.get("arn") or "unknown")
             error_code = ev.get("error_code") or ev.get("errorCode")
 
-            if event_name == "ConsoleLogin" and (resp.get("ConsoleLogin") == "Failure" or status in {"failure", "failed", "error"}):
-                failed_logins_by_ip[ip] = failed_logins_by_ip.get(ip, 0) + 1
+            login_queue = failed_logins_by_ip[ip]
+            while login_queue and (ts - login_queue[0]) > window:
+                login_queue.popleft()
 
-            if error_code in {"AccessDenied", "Client.UnauthorizedOperation", "UnauthorizedOperation"}:
-                denied_by_arn[arn] = denied_by_arn.get(arn, 0) + 1
+            denied_queue = denied_by_arn[arn]
+            while denied_queue and (ts - denied_queue[0]) > window:
+                denied_queue.popleft()
 
-        contexts: List[Dict[str, Any]] = []
-        for ev in events:
-            ip = ev.get("source_ip") or ev.get("sourceIPAddress") or "unknown"
-            identity = ev.get("user_identity") or ev.get("userIdentity") or {}
-            arn = identity.get("arn", "unknown") if isinstance(identity, dict) else "unknown"
-            contexts.append(
-                {
-                    "failed_console_logins_window": failed_logins_by_ip.get(ip, 0),
-                    "access_denied_count_window": denied_by_arn.get(arn, 0),
+            if event_name == "ConsoleLogin":
+                is_failure = resp.get("ConsoleLogin") == "Failure" or status in {
+                    "failure",
+                    "failed",
+                    "error",
                 }
+                if is_failure:
+                    login_queue.append(ts)
+                else:
+                    # Login bem-sucedido interrompe a sequência de falhas consecutivas para o IP
+                    login_queue.clear()
+
+            if error_code in denied_error_codes:
+                denied_queue.append(ts)
+
+            contexts[idx] = {
+                "failed_console_logins_window": len(login_queue),
+                "access_denied_count_window": len(denied_queue),
+            }
+
+        for idx in untimed_indices:
+            ev = events[idx]
+            event_name = ev.get("event_name") or ev.get("eventName")
+            status = str(ev.get("status", "")).lower()
+            resp = ev.get("response_elements") or ev.get("responseElements") or {}
+            if not isinstance(resp, dict):
+                resp = {}
+            error_code = ev.get("error_code") or ev.get("errorCode")
+            is_login_fail = event_name == "ConsoleLogin" and (
+                resp.get("ConsoleLogin") == "Failure" or status in {"failure", "failed", "error"}
             )
+            contexts[idx] = {
+                "failed_console_logins_window": 1 if is_login_fail else 0,
+                "access_denied_count_window": 1 if error_code in denied_error_codes else 0,
+            }
+
         return contexts
 
     def run_events(

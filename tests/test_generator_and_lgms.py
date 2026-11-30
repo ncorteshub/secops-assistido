@@ -93,6 +93,35 @@ class TestLogGenerator:
         ]
         assert len(suspicious_indicators) > 0
 
+    def test_generate_logs_spans_multiple_days_and_triggers_all_six_cloudtrail_rules(
+        self, tmp_path: Path
+    ):
+        from secops_core.pipeline import HybridSecOpsPipeline
+
+        logs_file = tmp_path / "full_1000.jsonl"
+        db_file = tmp_path / "full_1000.db"
+        generate_logs(num_records=1000, seed=42, anomaly_rate=0.05, output_file=str(logs_file))
+
+        records = [json.loads(line) for line in logs_file.read_text(encoding="utf-8").splitlines()]
+        unique_dates = {rec["timestamp"][:10] for rec in records}
+        assert len(unique_dates) > 1
+
+        pipeline = HybridSecOpsPipeline(db_path=str(db_file))
+        results = pipeline.run_from_jsonl(str(logs_file), persist=False)
+        triggered_rule_codes = {
+            violation.rule_code
+            for res in results
+            for violation in res.rule_violations
+        }
+        assert triggered_rule_codes == {
+            "RULE_TRAIL_TAMPERING",
+            "RULE_ROOT_ACTIVITY",
+            "RULE_IAM_PRIVILEGE_ESCALATION",
+            "RULE_SENSITIVE_S3_PUBLIC_ACCESS",
+            "RULE_BRUTE_FORCE_CONSOLE",
+            "RULE_UNAUTHORIZED_API_BURST",
+        }
+
 
 class TestLGMSNormalization:
     """Valida o parsing, tipagem e resiliência a registros malformados no schema LGMS."""

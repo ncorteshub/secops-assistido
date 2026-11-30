@@ -210,6 +210,9 @@ def run_pipeline(
     start_time = time.perf_counter()
 
     if request.regenerate_logs:
+        if request.reset_db:
+            repo.init_db()
+            repo.clear_alerts()
         Path(logs_path).parent.mkdir(parents=True, exist_ok=True)
         generate_logs(num_records=request.num_logs, output_file=logs_path)
 
