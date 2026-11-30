@@ -125,9 +125,9 @@ class SecOpsRepository:
                     if isinstance(rec.get("raw_normalized_json"), str)
                     else dumps(rec.get("raw_normalized_json") or rec, default=str)
                 ),
-                float(rec.get("zscore_value", 0.0)),
+                float(rec["zscore_value"]) if rec.get("zscore_value") is not None else 0.0,
                 1 if rec.get("is_zscore_anomaly") else 0,
-                float(rec.get("iforest_score", 0.0)),
+                float(rec["iforest_score"]) if rec.get("iforest_score") is not None else 0.0,
                 1 if rec.get("is_iforest_anomaly") else 0,
                 (
                     "[]"

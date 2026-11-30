@@ -34,6 +34,7 @@ class DetectionResult(BaseModel):
     def to_db_record(self) -> Dict[str, Any]:
         """Converte o resultado consolidado para o formato aceito pelo SecOpsRepository."""
         record = dict(self.raw_event)
+        rules_dump = [v.model_dump() for v in self.rule_violations]
         record.update(
             {
                 "event_id": self.event_id,
@@ -41,12 +42,17 @@ class DetectionResult(BaseModel):
                 "event_source": self.event_source,
                 "event_name": self.event_name,
                 "is_anomaly": self.is_anomaly,
+                "final_severity": self.severity.value,
                 "severity": self.severity.value,
                 "triggered_detectors": self.triggered_detectors,
-                "rule_violations": [v.model_dump() for v in self.rule_violations],
+                "cloudtrail_rules_triggered": rules_dump,
+                "rule_violations": rules_dump,
+                "is_zscore_anomaly": self.zscore_anomaly,
                 "zscore_anomaly": self.zscore_anomaly,
                 "zscore_value": self.zscore_value,
+                "is_iforest_anomaly": self.isolation_forest_anomaly,
                 "isolation_forest_anomaly": self.isolation_forest_anomaly,
+                "iforest_score": self.isolation_forest_score,
                 "isolation_forest_score": self.isolation_forest_score,
                 "technical_justification": self.technical_justification,
                 "anomaly_reason": self.technical_justification,
@@ -218,7 +224,9 @@ class HybridSecOpsPipeline:
                 or if_out.get("is_anomaly", False)
             )
             if_score = (
-                if_out.get("isolation_forest_score")
+                if_out.get("iforest_score")
+                if if_out.get("iforest_score") is not None
+                else if_out.get("isolation_forest_score")
                 if if_out.get("isolation_forest_score") is not None
                 else if_out.get("anomaly_score")
             )

@@ -1,3 +1,4 @@
+import json
 from enum import Enum
 from typing import Any, Callable, Dict, List, Optional
 from pydantic import BaseModel, Field
@@ -34,6 +35,26 @@ def _get_field(event: Dict[str, Any], *keys: str, default: Any = None) -> Any:
         if key in event and event[key] is not None:
             return event[key]
     return default
+
+
+def _parse_user_identity(user_identity: Any) -> Dict[str, Any]:
+    """Trata user_identity quando vier como dict, str (JSON) ou string simples."""
+    if isinstance(user_identity, dict):
+        return user_identity
+    if isinstance(user_identity, str):
+        user_identity_clean = user_identity.strip()
+        if user_identity_clean.startswith("{") and user_identity_clean.endswith("}"):
+            try:
+                parsed = json.loads(user_identity_clean)
+                if isinstance(parsed, dict):
+                    return parsed
+            except Exception:
+                pass
+        return {
+            "arn": user_identity,
+            "type": "Root" if user_identity.endswith(":root") else None,
+        }
+    return {}
 
 
 # =====================================================================
@@ -74,7 +95,8 @@ def rule_root_activity(
     event: Dict[str, Any], context: Optional[Dict[str, Any]] = None
 ) -> Optional[RuleViolation]:
     """Detecta qualquer ação realizada diretamente pela conta Root da AWS."""
-    user_identity = _get_field(event, "user_identity", "userIdentity", default={}) or {}
+    user_identity_raw = _get_field(event, "user_identity", "userIdentity", default={}) or {}
+    user_identity = _parse_user_identity(user_identity_raw)
     identity_type = user_identity.get("type") or user_identity.get("user_type")
     user_arn = str(user_identity.get("arn") or "")
     if identity_type == "Root" or user_arn.endswith(":root"):
@@ -160,7 +182,14 @@ def rule_sensitive_s3_public_access(
         )
 
     if event_name == "PutBucketPublicAccessBlock":
-        config = params.get("PublicAccessBlockConfiguration", {})
+        config = params.get("PublicAccessBlockConfiguration") or {}
+        if isinstance(config, str):
+            try:
+                config = json.loads(config)
+            except Exception:
+                config = {}
+        if not isinstance(config, dict):
+            config = {}
         if not all(
             [
                 config.get("BlockPublicAcls", True),
@@ -189,8 +218,13 @@ def rule_sensitive_s3_public_access(
             )
 
     if event_name == "PutBucketPolicy":
-        policy_str = str(params.get("bucketPolicy", ""))
-        if '"Principal":"*"' in policy_str.replace(" ", "") or '"Principal":{"AWS":"*"}' in policy_str.replace(" ", ""):
+        policy = params.get("bucketPolicy", "")
+        if isinstance(policy, dict):
+            policy_str = json.dumps(policy)
+        else:
+            policy_str = str(policy or "")
+        policy_compact = policy_str.replace(" ", "").replace("'", '"')
+        if '"Principal":"*"' in policy_compact or '"Principal":{"AWS":"*"}' in policy_compact:
             return RuleViolation(
                 rule_code="RULE_SENSITIVE_S3_PUBLIC_ACCESS",
                 name="Exposição Pública de Bucket S3",
@@ -222,8 +256,9 @@ def rule_brute_force_console(
 
     if failed_attempts >= threshold:
         source_ip = _get_field(event, "source_ip", "sourceIPAddress", default="IP desconhecido")
-        user_identity = _get_field(event, "user_identity", "userIdentity", default={}) or {}
-        user_arn = user_identity.get("arn", "usuário desconhecido")
+        user_identity_raw = _get_field(event, "user_identity", "userIdentity", default={}) or {}
+        user_identity = _parse_user_identity(user_identity_raw)
+        user_arn = user_identity.get("arn") or "usuário desconhecido"
         return RuleViolation(
             rule_code="RULE_BRUTE_FORCE_CONSOLE",
             name="Tentativa de Força Bruta no Console AWS",
@@ -250,8 +285,9 @@ def rule_unauthorized_api_burst(
     threshold = ctx.get("unauthorized_burst_threshold", 10)
 
     if denied_count >= threshold:
-        user_identity = _get_field(event, "user_identity", "userIdentity", default={}) or {}
-        principal = user_identity.get("arn", "identidade desconhecida")
+        user_identity_raw = _get_field(event, "user_identity", "userIdentity", default={}) or {}
+        user_identity = _parse_user_identity(user_identity_raw)
+        principal = user_identity.get("arn") or "identidade desconhecida"
         event_name = _get_field(event, "event_name", "eventName", default="UnknownEvent")
         return RuleViolation(
             rule_code="RULE_UNAUTHORIZED_API_BURST",

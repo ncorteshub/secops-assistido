@@ -303,7 +303,22 @@ def prepare_detector_df(
     """Prepara contagem de detecções entre Z-Score, Isolation Forest e CloudTrail Rules."""
     counts = {detector: 0 for detector in DETECTOR_ORDER}
 
-    if logs:
+    by_detector = (stats or {}).get("by_detector") or {}
+    if by_detector:
+        # Prioriza os totais consolidados de /stats evitando somar aliases duplicados
+        # (ex: db.py exporta statistical + zscore, ml + iforest, rule + cloudtrail_rules com o mesmo valor)
+        detector_aliases = {
+            "Z-Score": ["zscore", "statistical", "z-score"],
+            "Isolation Forest": ["iforest", "ml", "isolation_forest", "isolation forest"],
+            "CloudTrail Rules": ["cloudtrail_rules", "rule", "rules", "cloudtrail rules"],
+        }
+        norm_by_detector = {str(k).strip().lower(): int(v or 0) for k, v in by_detector.items()}
+        for detector_name, aliases in detector_aliases.items():
+            for alias in aliases:
+                if alias in norm_by_detector:
+                    counts[detector_name] = norm_by_detector[alias]
+                    break
+    elif logs:
         for item in logs:
             if item.get("is_zscore_anomaly"):
                 counts["Z-Score"] += 1
@@ -311,25 +326,6 @@ def prepare_detector_df(
                 counts["Isolation Forest"] += 1
             if item.get("cloudtrail_rules_triggered"):
                 counts["CloudTrail Rules"] += 1
-    else:
-        by_detector = (stats or {}).get("by_detector") or {}
-        alias_map = {
-            "statistical": "Z-Score",
-            "zscore": "Z-Score",
-            "z-score": "Z-Score",
-            "ml": "Isolation Forest",
-            "iforest": "Isolation Forest",
-            "isolation_forest": "Isolation Forest",
-            "isolation forest": "Isolation Forest",
-            "rule": "CloudTrail Rules",
-            "rules": "CloudTrail Rules",
-            "cloudtrail_rules": "CloudTrail Rules",
-            "cloudtrail rules": "CloudTrail Rules",
-        }
-        for key, value in by_detector.items():
-            target = alias_map.get(str(key).strip().lower())
-            if target:
-                counts[target] += int(value or 0)
 
     rows = [{"detector": name, "count": counts[name]} for name in DETECTOR_ORDER]
     return pd.DataFrame(rows, columns=["detector", "count"])

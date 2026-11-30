@@ -1,9 +1,9 @@
 import json
 import logging
 import pandas as pd
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 from datetime import datetime
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 logging.basicConfig(level=logging.WARNING, format='%(levelname)s: %(message)s')
 
@@ -12,10 +12,15 @@ logging.basicConfig(level=logging.WARNING, format='%(levelname)s: %(message)s')
 # ---------------------------------------------------------
 class UserIdentity(BaseModel):
     """Sub-modelo para mapear o dicionário aninhado de identidade"""
+    model_config = ConfigDict(extra="allow")
+
     arn: str
+    type: Optional[str] = None
 
 class CanonicalLog(BaseModel):
     """Mapeamento exato das chaves geradas pelo seu script"""
+    model_config = ConfigDict(extra="allow")
+
     timestamp: datetime
     event_id: str
     event_name: str
@@ -27,6 +32,8 @@ class CanonicalLog(BaseModel):
     error_code: Optional[str] = None
     request_count: int
     bytes_transferred: int
+    request_parameters: Optional[Dict[str, Any]] = None
+    response_elements: Optional[Dict[str, Any]] = None
 
 # ---------------------------------------------------------
 # 2. PROCESSADOR LGMS
@@ -69,7 +76,11 @@ class LGMSProcessor:
         # 2. Features Temporais
         df['timestamp'] = pd.to_datetime(df['timestamp'])
         df['hour_of_day'] = df['timestamp'].dt.hour
-        df['day_of_week'] = df['timestamp'].dt.dayofweek
+        df['day_of_week'] = (
+            df['timestamp'].dt.day_of_week
+            if hasattr(df['timestamp'].dt, "day_of_week")
+            else df['timestamp'].dt.dayofweek
+        )
 
         # 3. Indicador Binário de Erro
         # No seu log, o sucesso vem escrito como "Success". Tudo diferente disso vira 1 (Erro).
