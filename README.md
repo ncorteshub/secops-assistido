@@ -15,7 +15,7 @@
 Operações de Segurança em Nuvem (SecOps) sofrem rotineiramente com a **fadiga de alertas** provocada pelo volume massivo de eventos em trilhas de auditoria como o **AWS CloudTrail**. Centenas de alertas diários inundam analistas júnior e gerentes de segurança com informações descontextualizadas, gerando ruído operacional, tempo excessivo de triagem (MTTA) e risco elevado de incidentes críticos passarem despercebidos.
 
 O **SecOps Assistido** resolve esse desafio por meio de uma abordagem moderna e 100% offline-first:
-- **Detecção Híbrida de Ameaças:** Combina regras determinísticas de conformidade e segurança em nuvem com detecção estatística multivariada (**Z-Score**) e Machine Learning não supervisionado (**Isolation Forest**).
+- **Detecção Híbrida de Ameaças:** Combina regras determinísticas de conformidade e segurança em nuvem com detecção estatística univariada (**Z-Score**) e Machine Learning não supervisionado (**Isolation Forest**).
 - **IA Local Explicável:** Gera relatórios analíticos, diagnósticos de causa-raiz e planos de contenção instantâneos utilizando LLMs locais (**Ollama / LLaMA 3.2**) guiados por templates determinísticos **Jinja2** (anti-alucinação).
 - **Operação Offline e Custo Zero:** Arquitetura desacoplada e auto-hospedada que roda integralmente em estações de trabalho de analistas, sem faturamento em nuvem, garantindo soberania e privacidade absoluta dos dados.
 
@@ -65,7 +65,7 @@ Siga os passos abaixo para clonar, configurar e rodar o pipeline completo localm
 
 ```bash
 # 1. Clonar o projeto
-git clone https://github.com/maosnatech/secops-assistido.git
+git clone https://github.com/ncorteshub/secops-assistido.git
 cd secops-assistido
 
 # 2. Criar e ativar o ambiente virtual (venv)
@@ -105,7 +105,7 @@ Em um terminal com o ambiente virtual ativo, suba a API:
 uvicorn api.main:app --reload --port 8000
 ```
 - Acesse a documentação interativa OpenAPI/Swagger: [http://localhost:8000/docs](http://localhost:8000/docs)
-- Métricas e alertas disponíveis via endpoints `/alerts`, `/metrics`, etc.
+- Métricas e alertas disponíveis via endpoints `/logs`, `/stats` e `/anomalies/{event_id}`.
 
 ---
 

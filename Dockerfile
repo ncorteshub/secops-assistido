@@ -4,7 +4,10 @@ WORKDIR /app
 
 COPY requirements.txt pyproject.toml ./
 COPY secops_core/ ./secops_core/
+COPY api/ ./api/
+COPY dashboard/ ./dashboard/
 
 RUN pip install --no-cache-dir -e .
 
-CMD ["python", "-m", "secops_core.detector"]
+CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+

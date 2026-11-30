@@ -421,7 +421,7 @@ def format_anomaly_option(item: Dict[str, Any]) -> str:
 def _format_rule_label(rule: Any) -> str:
     """Normaliza a representação de uma regra CloudTrail violada."""
     if isinstance(rule, dict):
-        for key in ("rule_name", "name", "id", "description"):
+        for key in ("rule_name", "rule_code", "name", "id", "description"):
             if rule.get(key):
                 return str(rule[key])
         return json.dumps(rule, ensure_ascii=False)

@@ -13,6 +13,7 @@ class SecOpsRepository:
 
     def __init__(self, db_path: str | Path = DEFAULT_DB_PATH) -> None:
         self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.init_db()
 
     @contextmanager
@@ -22,7 +23,7 @@ class SecOpsRepository:
         try:
             # Otimizações de alta performance para escrita em lote
             conn.execute("PRAGMA journal_mode = WAL;")
-            conn.execute("PRAGMA synchronous = OFF;")
+            conn.execute("PRAGMA synchronous = NORMAL;")
             conn.execute("PRAGMA temp_store = MEMORY;")
             conn.execute("PRAGMA cache_size = -64000;")
             yield conn
